@@ -1,0 +1,16 @@
+services:
+  drive-media:
+    build: .
+    container_name: drive-media
+    ports:
+      - "3067:3067"
+    environment:
+      DRIVE_FOLDER_ID: "10lkfzxhE-JJ7BayJDr6eAb4_y1MMw_8-"
+      REFRESH_SECONDS: "60"   # how often to re-check the Drive folder
+      RECURSIVE: "true"       # include subfolders
+    volumes:
+      - media-cache:/data
+    restart: unless-stopped
+
+volumes:
+  media-cache:

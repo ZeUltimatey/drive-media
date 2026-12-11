@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Drive Media</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, sans-serif; background: #111; color: #eee; }
+  header { display: flex; gap: 12px; align-items: center; padding: 12px 16px; background: #1b1b1b; position: sticky; top: 0; z-index: 2; }
+  header h1 { font-size: 16px; margin: 0; flex: 1; font-weight: 600; }
+  header .meta { font-size: 13px; color: #999; }
+  button, select { background: #2c2c2c; color: #eee; border: 1px solid #444; border-radius: 6px; padding: 6px 12px; font: inherit; font-size: 14px; cursor: pointer; }
+  button:hover { background: #3a3a3a; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; padding: 16px; }
+  .card { background: #1b1b1b; border-radius: 8px; overflow: hidden; cursor: pointer; }
+  .card .thumb { aspect-ratio: 4/3; background: #000; display: flex; align-items: center; justify-content: center; }
+  .card img, .card video { width: 100%; height: 100%; object-fit: contain; }
+  .card .name { padding: 8px 10px; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .card .name small { color: #888; float: right; margin-left: 8px; }
+  .empty { padding: 40px; text-align: center; color: #888; }
+  #show { position: fixed; inset: 0; background: #000; display: none; z-index: 10; align-items: center; justify-content: center; }
+  #show.on { display: flex; }
+  #show .slide { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; opacity: 0; transition: opacity var(--fade, 1000ms) ease-in-out; }
+  #show .slide.visible { opacity: 1; }
+  #show .hint { z-index: 1; }
+  #show .hint { position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%); font-size: 12px; color: #777; transition: opacity 1s; }
+  #show.idle { cursor: none; }
+  #show.idle .hint { opacity: 0; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Drive Media</h1>
+  <span class="meta" id="meta">Loading…</span>
+  <label class="meta">Seconds per item
+    <select id="secs">
+      <option selected>10</option><option>15</option><option>30</option><option>60</option>
+    </select>
+  </label>
+  <button id="play">▶ Slideshow</button>
+</header>
+<div class="grid" id="grid"></div>
+<div id="show"><div class="hint">← → navigate · Esc exit</div></div>
+
+<script>
+const grid = document.getElementById('grid');
+const meta = document.getElementById('meta');
+const show = document.getElementById('show');
+const secsSel = document.getElementById('secs');
+let files = [];
+let sig = '';
+let idx = 0, timer = null, idleTimer = null;
+
+const params = new URLSearchParams(location.search);
+const MIN_SECS = 10;
+const FADE_MS = 1000;
+document.documentElement.style.setProperty('--fade', FADE_MS + 'ms');
+if (params.get('secs')) {
+  const v = String(Math.max(MIN_SECS, parseInt(params.get('secs'), 10) || MIN_SECS));
+  if (![...secsSel.options].some(o => o.value === v)) secsSel.add(new Option(v));
+  secsSel.value = v;
+}
+const holdMs = () => Math.max(MIN_SECS, +secsSel.value) * 1000;
+
+async function load() {
+  try {
+    const r = await fetch('/api/files');
+    const d = await r.json();
+    const s = JSON.stringify(d.files.map(f => f.id));
+    if (s !== sig) { sig = s; files = d.files; render(); }
+    meta.textContent = d.error ? `Error: ${d.error}`
+      : `${files.length} files · synced ${d.updated ? new Date(d.updated * 1000).toLocaleTimeString() : '…'}`;
+  } catch (e) { meta.textContent = 'Server unreachable'; }
+}
+
+function render() {
+  grid.innerHTML = '';
+  if (!files.length) { grid.innerHTML = '<div class="empty">No PNG / GIF / JPEG / MP4 files yet…</div>'; return; }
+  files.forEach((f, i) => {
+    const c = document.createElement('div');
+    c.className = 'card';
+    const media = f.type === 'video'
+      ? `<video src="${f.url}" muted loop playsinline preload="metadata" onmouseenter="this.play()" onmouseleave="this.pause()"></video>`
+      : `<img src="${f.url}" loading="lazy" alt="">`;
+    c.innerHTML = `<div class="thumb">${media}</div><div class="name"><small>${f.modified}</small></div>`;
+    c.querySelector('.name').prepend(document.createTextNode(f.path));
+    c.onclick = () => start(i);
+    grid.appendChild(c);
+  });
+}
+
+function start(i = 0) {
+  if (!files.length) return;
+  show.classList.add('on');
+  show.requestFullscreen?.().catch(() => {});
+  showAt(i);
+  poke();
+}
+
+function stop() {
+  clearTimeout(timer);
+  show.classList.remove('on');
+  show.querySelectorAll('.slide').forEach(e => e.remove());
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  if (params.has('slideshow') || location.pathname === '/slideshow') history.replaceState(null, '', '/');
+}
+
+function showAt(i) {
+  clearTimeout(timer);
+  if (!files.length) return;
+  idx = (i + files.length) % files.length;
+  const f = files[idx];
+  // Fade out whatever is on screen (and anything still loading), then remove it.
+  show.querySelectorAll('.slide').forEach(old => {
+    old.onended = old.onerror = old.onload = old.onloadeddata = null;
+    old.classList.remove('visible');
+    setTimeout(() => old.remove(), FADE_MS + 100);
+  });
+  let el;
+  if (f.type === 'video') {
+    el = document.createElement('video');
+    el.src = f.url; el.autoplay = true; el.muted = true; el.playsInline = true;
+    const shownAt = Date.now();
+    // Short videos replay until the item has been on screen for the minimum time.
+    el.onended = () => {
+      if (Date.now() - shownAt >= holdMs()) showAt(idx + 1);
+      else { el.currentTime = 0; el.play().catch(() => showAt(idx + 1)); }
+    };
+    el.onerror = () => { clearTimeout(timer); timer = setTimeout(() => showAt(idx + 1), 2000); };
+  } else {
+    el = document.createElement('img');
+    el.onerror = () => { clearTimeout(timer); timer = setTimeout(() => showAt(idx + 1), 2000); };
+    el.src = f.url;
+    timer = setTimeout(() => showAt(idx + 1), holdMs() + FADE_MS);
+  }
+  el.className = 'slide';
+  // Fade in once the item can actually be drawn, so we never fade into a blank frame.
+  const reveal = () => requestAnimationFrame(() => el.classList.add('visible'));
+  if (f.type === 'video') el.addEventListener('loadeddata', reveal, { once: true });
+  else if (el.complete) reveal();
+  else el.addEventListener('load', reveal, { once: true });
+  show.insertBefore(el, show.querySelector('.hint'));
+}
+
+function poke() {
+  show.classList.remove('idle');
+  clearTimeout(idleTimer);
+  idleTimer = setTimeout(() => show.classList.add('idle'), 2500);
+}
+
+document.getElementById('play').onclick = () => start(0);
+show.addEventListener('mousemove', poke);
+show.addEventListener('click', e => showAt(idx + (e.clientX < innerWidth / 2 ? -1 : 1)));
+document.addEventListener('keydown', e => {
+  if (!show.classList.contains('on')) return;
+  if (e.key === 'Escape') stop();
+  if (e.key === 'ArrowRight') showAt(idx + 1);
+  if (e.key === 'ArrowLeft') showAt(idx - 1);
+});
+
+load().then(() => {
+  if (params.has('slideshow') || location.pathname === '/slideshow') start(0);
+});
+setInterval(load, 30000);
+</script>
+</body>
+</html>
